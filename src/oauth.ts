@@ -328,6 +328,18 @@ async function refreshKiroTokenInternal(credentials: OAuthCredentials): Promise<
   if (credentialAuthMethod === "idc") {
     const ideCreds = getKiroIdeCredentials();
     if (ideCreds) return ideCreds;
+
+    // An expired IDE session is still the better source: the IDE only renews
+    // while it runs, but its refresh token outlives its access token, and the
+    // stored credential may be an older copy of the same account.
+    const expiredIdeCreds = getKiroIdeCredentialsAllowExpired();
+    if (expiredIdeCreds && expiredIdeCreds.refresh !== credentials.refresh) {
+      try {
+        return await refreshKiroTokenDirect(expiredIdeCreds);
+      } catch {
+        // Renewal failed too; carry on with this session's own credential.
+      }
+    }
   }
 
   // Prefer a fresh CLI token only when it belongs to the same auth family.
@@ -367,6 +379,24 @@ async function refreshKiroTokenInternal(credentials: OAuthCredentials): Promise<
 
     throw refreshError;
   }
+}
+
+/**
+ * Scopes Kiro's External IdP app always requests.
+ *
+ * Entra ID refuses a refresh_token grant that names no `scope`/`resource` —
+ * `AADSTS90009: Application '<id>' is requesting a token for itself` — because a
+ * scope-less request defaults to the app's own identifier as the resource. Kiro's
+ * IDE records exactly these scopes, so derive them from the client id when the
+ * credential predates that field. Non-Microsoft IdPs (Okta, …) are left alone:
+ * an unregistered scope would fail as `invalid_scope`.
+ */
+function externalIdpScope(tokenEndpoint: string, clientId: string): string {
+  if (!clientId) return "";
+  if (!/^https:\/\/login\.microsoftonline\.(com|cn)\//i.test(tokenEndpoint)) return "";
+  return (
+    `api://${clientId}/codewhisperer:conversations ` + `api://${clientId}/codewhisperer:completions offline_access`
+  );
 }
 
 /** Refresh only this session; recovery must not substitute a cached account. */
@@ -422,6 +452,18 @@ export async function refreshKiroTokenDirect(
     const idpClientId = parts[1] ?? "";
     const tokenEndpoint = parts[2] ?? "";
     if (!tokenEndpoint) throw new Error("External IdP token refresh: missing token endpoint");
+    // An optional field between the endpoint and the auth-method marker carries
+    // the scopes the IDE recorded. Entra ID rejects a scope-less refresh with
+    // `AADSTS90009: Application '…' is requesting a token for itself`, so the
+    // Kiro app's own scopes have to be replayed.
+    const recordedScope = parts.length >= 5 ? (parts[3] ?? "") : "";
+    const scope = recordedScope || externalIdpScope(tokenEndpoint, idpClientId);
+    const form = new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: idpClientId,
+      refresh_token: refreshToken,
+    });
+    if (scope) form.set("scope", scope);
     const response = await fetch(tokenEndpoint, {
       method: "POST",
       signal,
@@ -430,11 +472,7 @@ export async function refreshKiroTokenDirect(
         Accept: "application/json",
         "User-Agent": "pi-cli",
       },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: idpClientId,
-        refresh_token: refreshToken,
-      }).toString(),
+      body: form.toString(),
     });
     if (!response.ok) throw new Error(`External IdP token refresh failed: ${response.status}`);
     const data = (await response.json()) as {
@@ -445,7 +483,7 @@ export async function refreshKiroTokenDirect(
     if (!data.access_token) throw new Error("External IdP token refresh: missing access_token");
     const expiresIn = typeof data.expires_in === "number" ? data.expires_in : 3600;
     return {
-      refresh: `${data.refresh_token || refreshToken}|${idpClientId}|${tokenEndpoint}|external-idp`,
+      refresh: `${data.refresh_token || refreshToken}|${idpClientId}|${tokenEndpoint}|${scope ? `${scope}|` : ""}external-idp`,
       access: data.access_token,
       expires: Date.now() + expiresIn * 1000 - 5 * 60 * 1000,
       clientId: idpClientId,

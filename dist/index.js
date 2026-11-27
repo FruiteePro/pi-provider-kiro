@@ -164,6 +164,12 @@ var init_endpoints = __esm({
 import { existsSync, readFileSync as readFileSync3 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { join as join3 } from "node:path";
+function isExternalIdpTokenFile(tokenData) {
+  const markers = [tokenData.authMethod, tokenData.provider];
+  return markers.some(
+    (marker) => typeof marker === "string" && marker.replace(/[^a-z]/gi, "").toLowerCase() === "externalidp"
+  );
+}
 function readKiroIdeToken(allowExpired) {
   try {
     if (!existsSync(KIRO_IDE_TOKEN_PATH)) return void 0;
@@ -172,6 +178,21 @@ function readKiroIdeToken(allowExpired) {
     const expiresAt = new Date(tokenData.expiresAt).getTime();
     if (!allowExpired && Date.now() >= expiresAt - 2 * 60 * 1e3) return void 0;
     const region = normalizeRegion(tokenData.region) ?? "us-east-1";
+    if (isExternalIdpTokenFile(tokenData)) {
+      const clientId2 = tokenData.clientId ?? "";
+      const tokenEndpoint = tokenData.tokenEndpoint ?? "";
+      return {
+        // External IdP refresh parts: <refresh>|<clientId>|<tokenEndpoint>|<scope>?|external-idp
+        refresh: `${tokenData.refreshToken}|${clientId2}|${tokenEndpoint}|${tokenData.scopes ? `${tokenData.scopes}|` : ""}external-idp`,
+        access: tokenData.accessToken,
+        expires: expiresAt - 2 * 60 * 1e3,
+        clientId: clientId2,
+        // The OIDC app is a public PKCE client, so there is never a secret.
+        clientSecret: "",
+        region,
+        authMethod: "external-idp"
+      };
+    }
     let clientId = "";
     let clientSecret = "";
     if (tokenData.clientIdHash) {
@@ -188863,6 +188884,13 @@ async function refreshKiroTokenInternal(credentials) {
   if (credentialAuthMethod === "idc") {
     const ideCreds = getKiroIdeCredentials();
     if (ideCreds) return ideCreds;
+    const expiredIdeCreds = getKiroIdeCredentialsAllowExpired();
+    if (expiredIdeCreds && expiredIdeCreds.refresh !== credentials.refresh) {
+      try {
+        return await refreshKiroTokenDirect(expiredIdeCreds);
+      } catch {
+      }
+    }
   }
   const preCheckCreds = getValidCliCredentials();
   if (preCheckCreds) return preCheckCreds;
@@ -188888,6 +188916,11 @@ async function refreshKiroTokenInternal(credentials) {
     }
     throw refreshError;
   }
+}
+function externalIdpScope(tokenEndpoint, clientId) {
+  if (!clientId) return "";
+  if (!/^https:\/\/login\.microsoftonline\.(com|cn)\//i.test(tokenEndpoint)) return "";
+  return `api://${clientId}/codewhisperer:conversations api://${clientId}/codewhisperer:completions offline_access`;
 }
 async function refreshKiroTokenDirect(credentials, signal) {
   const parts = credentials.refresh.split("|");
@@ -188924,6 +188957,14 @@ async function refreshKiroTokenDirect(credentials, signal) {
     const idpClientId = parts[1] ?? "";
     const tokenEndpoint = parts[2] ?? "";
     if (!tokenEndpoint) throw new Error("External IdP token refresh: missing token endpoint");
+    const recordedScope = parts.length >= 5 ? parts[3] ?? "" : "";
+    const scope = recordedScope || externalIdpScope(tokenEndpoint, idpClientId);
+    const form = new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: idpClientId,
+      refresh_token: refreshToken
+    });
+    if (scope) form.set("scope", scope);
     const response2 = await fetch(tokenEndpoint, {
       method: "POST",
       signal,
@@ -188932,18 +188973,14 @@ async function refreshKiroTokenDirect(credentials, signal) {
         Accept: "application/json",
         "User-Agent": "pi-cli"
       },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: idpClientId,
-        refresh_token: refreshToken
-      }).toString()
+      body: form.toString()
     });
     if (!response2.ok) throw new Error(`External IdP token refresh failed: ${response2.status}`);
     const data2 = await response2.json();
     if (!data2.access_token) throw new Error("External IdP token refresh: missing access_token");
     const expiresIn = typeof data2.expires_in === "number" ? data2.expires_in : 3600;
     return {
-      refresh: `${data2.refresh_token || refreshToken}|${idpClientId}|${tokenEndpoint}|external-idp`,
+      refresh: `${data2.refresh_token || refreshToken}|${idpClientId}|${tokenEndpoint}|${scope ? `${scope}|` : ""}external-idp`,
       access: data2.access_token,
       expires: Date.now() + expiresIn * 1e3 - 5 * 60 * 1e3,
       clientId: idpClientId,

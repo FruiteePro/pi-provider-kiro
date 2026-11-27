@@ -157,6 +157,72 @@ describe("Feature 3: OAuth — Token Refresh", () => {
       vi.unstubAllGlobals();
     });
 
+    // Regression: an Entra-backed Kiro tenant answered every renewal with
+    // `400 invalid_grant` / `AADSTS90009` because the refresh carried no scope.
+    it("replays the scope for a Microsoft identity endpoint", async () => {
+      const mockFetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ access_token: "idp_at", refresh_token: "idp_rt2", expires_in: 3600 }),
+      });
+      vi.stubGlobal("fetch", mockFetch);
+
+      const tenant = "d4d9a3d9-c49d-49a7-9c48-11776b3eaacc";
+      const tokenEndpoint = `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`;
+      const clientId = "1cb71f3e-2662-40f5-b411-eac2aa0ad622";
+      const creds = await refreshKiroToken({
+        refresh: `idp_rt|${clientId}|${tokenEndpoint}|external-idp`,
+        access: "old",
+        expires: 0,
+        region: "us-east-1",
+      } as KiroCredentials);
+
+      const expectedScope =
+        `api://${clientId}/codewhisperer:conversations ` + `api://${clientId}/codewhisperer:completions offline_access`;
+      const body = new URLSearchParams(mockFetch.mock.calls[0][1].body);
+      expect(body.get("scope")).toBe(expectedScope);
+      // The scope is carried forward so the next renewal does not re-derive it.
+      expect(creds.refresh).toBe(`idp_rt2|${clientId}|${tokenEndpoint}|${expectedScope}|external-idp`);
+      vi.unstubAllGlobals();
+    });
+
+    it("keeps a recorded scope from the IDE token file", async () => {
+      const mockFetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ access_token: "idp_at", expires_in: 3600 }),
+      });
+      vi.stubGlobal("fetch", mockFetch);
+
+      const tokenEndpoint = "https://login.microsoftonline.com/t/oauth2/v2.0/token";
+      await refreshKiroToken({
+        refresh: `idp_rt|cid|${tokenEndpoint}|custom.scope offline_access|external-idp`,
+        access: "old",
+        expires: 0,
+        region: "us-east-1",
+      } as KiroCredentials);
+
+      const body = new URLSearchParams(mockFetch.mock.calls[0][1].body);
+      expect(body.get("scope")).toBe("custom.scope offline_access");
+      vi.unstubAllGlobals();
+    });
+
+    it("sends no scope to a non-Microsoft IdP", async () => {
+      const mockFetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ access_token: "idp_at", expires_in: 3600 }),
+      });
+      vi.stubGlobal("fetch", mockFetch);
+      await refreshKiroToken({
+        refresh: "idp_rt|cid|https://example.okta.com/token|external-idp",
+        access: "old",
+        expires: 0,
+        region: "us-east-1",
+      } as KiroCredentials);
+
+      const body = new URLSearchParams(mockFetch.mock.calls[0][1].body);
+      expect(body.get("scope")).toBeNull();
+      vi.unstubAllGlobals();
+    });
+
     it("throws on desktop token refresh failure", async () => {
       vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce({ ok: false, status: 401 }));
       await expect(
