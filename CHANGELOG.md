@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Native `/login kiro` enterprise SSO sessions now recover profile and runtime 403s using their own stored refresh token and SSO region, without requiring kiro-cli. Renewed credentials are atomically written back under Pi-compatible locking, concurrent refreshes are coalesced, and long tool loops stop reusing the rejected token. Normal enterprise SSO renewal no longer substitutes an unrelated IDE/CLI account; non-rotating refresh tokens are preserved, and failed recovery reports a safe diagnostic.
+- Enterprise external IdP sessions no longer fail every call with `403 Invalid token` when the customer's own OIDC app issues its client-id audience instead of `api://kiro`. The `tokentype: EXTERNAL_IDP` header is now also sent for any non-AWS-issued JWT carrying a `codewhisperer:*` scope, while AWS SSO and Builder ID tokens — same scopes, AWS issuer — still send none (`src/token-type.ts`).
 
 ## [0.12.3] - 2026-10-29
 

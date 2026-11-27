@@ -1,9 +1,14 @@
 /**
  * True when the access token is an external IdP (enterprise OIDC) JWT.
  *
- * AWS SSO / Builder ID and Kiro desktop tokens are opaque strings, so a
- * three-segment JWT carrying `aud: "api://kiro"` identifies the external IdP
- * case without needing the auth method threaded through every call site.
+ * Enterprise Kiro tenants do not all get the `api://kiro` audience: an app
+ * registered directly against the customer's IdP (Entra ID, Okta, …) is issued
+ * a token whose `aud` is that app's client id, and Kiro answered `403 Invalid
+ * token` to every call made with an otherwise valid token. Recognise those by
+ * their claims instead: a three-segment JWT carrying a `codewhisperer:*` scope
+ * and coming from a non-AWS issuer can only be an external IdP token, because
+ * AWS SSO / Builder ID tokens carry the same scopes but an AWS issuer. Kiro
+ * desktop tokens are opaque strings, so they never match.
  */
 export declare function isExternalIdpAccessToken(accessToken: string | undefined): boolean;
 /**

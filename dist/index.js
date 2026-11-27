@@ -187884,29 +187884,56 @@ var init_retry2 = __esm({
 });
 
 // src/token-type.ts
-function isExternalIdpAccessToken(accessToken) {
-  if (typeof accessToken !== "string") return false;
+function decodeJwtClaims(accessToken) {
   const segments = accessToken.split(".");
-  if (segments.length !== 3) return false;
+  if (segments.length !== 3) return void 0;
   const payloadSegment = segments[1];
-  if (!payloadSegment) return false;
+  if (!payloadSegment) return void 0;
   try {
-    const payload = JSON.parse(
+    return JSON.parse(
       Buffer.from(payloadSegment.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf-8")
     );
-    return payload.aud === EXTERNAL_IDP_AUDIENCE;
+  } catch {
+    return void 0;
+  }
+}
+function hasKiroScopes(...claims) {
+  for (const claim of claims) {
+    const values = Array.isArray(claim) ? claim : [claim];
+    for (const value of values) {
+      if (typeof value !== "string") continue;
+      if (value.split(/\s+/).some((scope) => scope.startsWith("codewhisperer:"))) return true;
+    }
+  }
+  return false;
+}
+function isNonAwsIssuer(issuer) {
+  if (typeof issuer !== "string") return false;
+  try {
+    const { protocol, hostname } = new URL(issuer);
+    if (protocol !== "https:") return false;
+    return !AWS_TOKEN_ISSUER_DOMAINS.some((domain) => hostname === domain.slice(1) || hostname.endsWith(domain));
   } catch {
     return false;
   }
 }
+function isExternalIdpAccessToken(accessToken) {
+  if (typeof accessToken !== "string") return false;
+  const claims = decodeJwtClaims(accessToken);
+  if (!claims) return false;
+  const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if (audiences.includes(EXTERNAL_IDP_AUDIENCE)) return true;
+  return isNonAwsIssuer(claims.iss) && hasKiroScopes(claims.scp, claims.scope);
+}
 function kiroTokenTypeHeaders(accessToken) {
   return isExternalIdpAccessToken(accessToken) ? { tokentype: "EXTERNAL_IDP" } : {};
 }
-var EXTERNAL_IDP_AUDIENCE;
+var EXTERNAL_IDP_AUDIENCE, AWS_TOKEN_ISSUER_DOMAINS;
 var init_token_type = __esm({
   "src/token-type.ts"() {
     "use strict";
     EXTERNAL_IDP_AUDIENCE = "api://kiro";
+    AWS_TOKEN_ISSUER_DOMAINS = [".amazonaws.com", ".amazonaws.com.cn", ".amazon.com", ".aws.internal"];
   }
 });
 
