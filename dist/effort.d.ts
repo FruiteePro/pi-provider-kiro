@@ -21,7 +21,7 @@ export type KiroAdditionalModelRequestFields = {
 type ModelWithKiroEffortMetadata = Model<Api> & {
     additionalModelRequestFieldsSchema?: unknown;
 };
-/** Derive Kiro's structured effort field and allowed enum from an authenticated catalog schema. */
+/** Derive Kiro's structured effort field and allowed values from an authenticated catalog schema. */
 export declare function deriveKiroEffort(schema: unknown): KiroEffortConfig | undefined;
 /** Known-model compatibility used only before catalog schema metadata is available. */
 export declare function fallbackKiroEffort(kiroModelId: string): KiroEffortConfig | undefined;

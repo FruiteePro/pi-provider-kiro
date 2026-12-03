@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Model, ThinkingLevelMap } from "@earendil-works/pi-ai";
-import { getKiroEffortConfig, type KiroEffortConfig } from "./effort.js";
+import { deriveKiroEffort, getKiroEffortConfig, type KiroEffortConfig } from "./effort.js";
 import { getKiroEndpoints } from "./endpoints.js";
 import { fetchKiroModelCatalog, type KiroCatalogModel } from "./management.js";
 
@@ -467,10 +467,43 @@ function hasVerifiedImageInput(kiroModelId: string): boolean {
   return kiroModelId.startsWith("claude-") || VERIFIED_IMAGE_MODEL_IDS.has(kiroModelId.toLowerCase());
 }
 
+/**
+ * Re-derive effort metadata from the schema a cache stored, so a cache written
+ * before a schema form was understood (the Amazon `pattern` alternation) heals in
+ * memory instead of waiting for the next catalog refresh.
+ */
+function withDerivedEffort(model: KiroModel): KiroModel {
+  const schema = model.additionalModelRequestFieldsSchema;
+  if (schema === undefined) return model;
+
+  const effortConfig = deriveKiroEffort(schema);
+  if (!effortConfig) return model;
+
+  const thinkingLevelMap = deriveThinkingLevelMap(effortConfig.values);
+  const thinking = deriveThinkingConfig(effortConfig);
+  if (
+    model.reasoning === true &&
+    JSON.stringify(model.thinkingLevelMap) === JSON.stringify(thinkingLevelMap) &&
+    JSON.stringify(model.thinking) === JSON.stringify(thinking)
+  ) {
+    return model;
+  }
+
+  const derived: KiroModel = { ...model, reasoning: true };
+  delete derived.thinkingLevelMap;
+  delete derived.thinking;
+  if (thinkingLevelMap) derived.thinkingLevelMap = thinkingLevelMap;
+  if (thinking) derived.thinking = thinking;
+  return derived;
+}
+
 /** Correct capability metadata from older caches without rewriting the user's cache file. */
 function applyVerifiedCapabilities(model: KiroModel): KiroModel {
-  if (!hasVerifiedImageInput(model.kiroModelId) || model.input.includes("image")) return model;
-  return { ...model, input: ["text", "image"] };
+  const withImage: KiroModel =
+    hasVerifiedImageInput(model.kiroModelId) && !model.input.includes("image")
+      ? { ...model, input: ["text", "image"] }
+      : model;
+  return withDerivedEffort(withImage);
 }
 
 function validateCatalogMetadata(model: KiroCatalogModel): {

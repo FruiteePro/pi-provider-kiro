@@ -187685,18 +187685,35 @@ var init_login = __esm({
 function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+function enumEffortValues(schema) {
+  const declared = schema.enum;
+  if (!Array.isArray(declared) || declared.length === 0) return void 0;
+  if (!declared.every((value) => typeof value === "string" && value.length > 0)) return void 0;
+  return [...new Set(declared)];
+}
+function alternationEffortValues(pattern) {
+  if (typeof pattern !== "string") return void 0;
+  const body = pattern.replace(/^\^/, "").replace(/\$$/, "");
+  const inner = body.startsWith("(") && body.endsWith(")") ? body.slice(1, -1) : body;
+  const values = inner.split("|");
+  if (!values.every((value) => /^[A-Za-z0-9_-]+$/.test(value))) return void 0;
+  return [...new Set(values)];
+}
+function effortValues(schema) {
+  return enumEffortValues(schema) ?? alternationEffortValues(schema.pattern);
+}
 function deriveKiroEffort(schema) {
   if (!isRecord5(schema) || !isRecord5(schema.properties)) return void 0;
   for (const field2 of ["reasoning", "output_config"]) {
     const fieldSchema = schema.properties[field2];
     if (!isRecord5(fieldSchema) || !isRecord5(fieldSchema.properties)) continue;
     const effortSchema = fieldSchema.properties.effort;
-    if (!isRecord5(effortSchema) || !Array.isArray(effortSchema.enum) || effortSchema.enum.length === 0) continue;
-    if (!effortSchema.enum.every((value) => typeof value === "string" && value.length > 0)) continue;
+    const values = isRecord5(effortSchema) ? effortValues(effortSchema) : void 0;
+    if (!values) continue;
     const thinkingSchema = schema.properties.thinking;
     const displaySchema = isRecord5(thinkingSchema) && isRecord5(thinkingSchema.properties) ? thinkingSchema.properties.display : void 0;
     const summarizedThinking = isRecord5(displaySchema) && Array.isArray(displaySchema.enum) && displaySchema.enum.includes("summarized");
-    return { field: field2, values: [...new Set(effortSchema.enum)], summarizedThinking };
+    return { field: field2, values, summarizedThinking };
   }
   return void 0;
 }
@@ -188309,11 +188326,11 @@ function toPiModelId(kiroModelId) {
 function humanizeModelId(modelId) {
   return modelId.split("-").map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
 }
-function deriveThinkingLevelMap(effortValues) {
-  if (!effortValues) return void 0;
+function deriveThinkingLevelMap(effortValues2) {
+  if (!effortValues2) return void 0;
   const thinkingLevelMap = {};
-  if (effortValues.includes("xhigh")) thinkingLevelMap.xhigh = "xhigh";
-  if (effortValues.includes("max")) thinkingLevelMap.max = "max";
+  if (effortValues2.includes("xhigh")) thinkingLevelMap.xhigh = "xhigh";
+  if (effortValues2.includes("max")) thinkingLevelMap.max = "max";
   return Object.keys(thinkingLevelMap).length > 0 ? thinkingLevelMap : void 0;
 }
 function deriveThinkingConfig(config) {
@@ -188329,9 +188346,26 @@ function hasReasoningFamilyFallback(modelId) {
 function hasVerifiedImageInput(kiroModelId) {
   return kiroModelId.startsWith("claude-") || VERIFIED_IMAGE_MODEL_IDS.has(kiroModelId.toLowerCase());
 }
+function withDerivedEffort(model2) {
+  const schema = model2.additionalModelRequestFieldsSchema;
+  if (schema === void 0) return model2;
+  const effortConfig = deriveKiroEffort(schema);
+  if (!effortConfig) return model2;
+  const thinkingLevelMap = deriveThinkingLevelMap(effortConfig.values);
+  const thinking = deriveThinkingConfig(effortConfig);
+  if (model2.reasoning === true && JSON.stringify(model2.thinkingLevelMap) === JSON.stringify(thinkingLevelMap) && JSON.stringify(model2.thinking) === JSON.stringify(thinking)) {
+    return model2;
+  }
+  const derived = { ...model2, reasoning: true };
+  delete derived.thinkingLevelMap;
+  delete derived.thinking;
+  if (thinkingLevelMap) derived.thinkingLevelMap = thinkingLevelMap;
+  if (thinking) derived.thinking = thinking;
+  return derived;
+}
 function applyVerifiedCapabilities(model2) {
-  if (!hasVerifiedImageInput(model2.kiroModelId) || model2.input.includes("image")) return model2;
-  return { ...model2, input: ["text", "image"] };
+  const withImage = hasVerifiedImageInput(model2.kiroModelId) && !model2.input.includes("image") ? { ...model2, input: ["text", "image"] } : model2;
+  return withDerivedEffort(withImage);
 }
 function validateCatalogMetadata(model2) {
   const rawSchema = model2.additionalModelRequestFieldsSchema;

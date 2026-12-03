@@ -43,7 +43,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Derive Kiro's structured effort field and allowed enum from an authenticated catalog schema. */
+/** Allowed effort values Kiro declares with a plain JSON Schema `enum`. */
+function enumEffortValues(schema: Record<string, unknown>): string[] | undefined {
+  const declared = schema.enum;
+  if (!Array.isArray(declared) || declared.length === 0) return undefined;
+  if (!declared.every((value) => typeof value === "string" && value.length > 0)) return undefined;
+  return [...new Set(declared as string[])];
+}
+
+/**
+ * Allowed effort values Kiro declares as a regex alternation instead of an enum.
+ *
+ * The Amazon models describe the same closed set as `^(low|medium|high|xhigh|max)$`
+ * rather than listing it in `enum`. An enum-only reader therefore marks them
+ * non-reasoning and never sends the effort the catalog advertises. Only a literal
+ * alternation is accepted; any other regex syntax stays unknown instead of guessed.
+ */
+function alternationEffortValues(pattern: unknown): string[] | undefined {
+  if (typeof pattern !== "string") return undefined;
+  const body = pattern.replace(/^\^/, "").replace(/\$$/, "");
+  const inner = body.startsWith("(") && body.endsWith(")") ? body.slice(1, -1) : body;
+  const values = inner.split("|");
+  if (!values.every((value) => /^[A-Za-z0-9_-]+$/.test(value))) return undefined;
+  return [...new Set(values)];
+}
+
+/** Effort values for one effort property, declared as either an `enum` or a `pattern`. */
+function effortValues(schema: Record<string, unknown>): string[] | undefined {
+  return enumEffortValues(schema) ?? alternationEffortValues(schema.pattern);
+}
+
+/** Derive Kiro's structured effort field and allowed values from an authenticated catalog schema. */
 export function deriveKiroEffort(schema: unknown): KiroEffortConfig | undefined {
   if (!isRecord(schema) || !isRecord(schema.properties)) return undefined;
 
@@ -52,8 +82,8 @@ export function deriveKiroEffort(schema: unknown): KiroEffortConfig | undefined 
     if (!isRecord(fieldSchema) || !isRecord(fieldSchema.properties)) continue;
 
     const effortSchema = fieldSchema.properties.effort;
-    if (!isRecord(effortSchema) || !Array.isArray(effortSchema.enum) || effortSchema.enum.length === 0) continue;
-    if (!effortSchema.enum.every((value) => typeof value === "string" && value.length > 0)) continue;
+    const values = isRecord(effortSchema) ? effortValues(effortSchema) : undefined;
+    if (!values) continue;
 
     const thinkingSchema = schema.properties.thinking;
     const displaySchema =
@@ -61,7 +91,7 @@ export function deriveKiroEffort(schema: unknown): KiroEffortConfig | undefined 
     const summarizedThinking =
       isRecord(displaySchema) && Array.isArray(displaySchema.enum) && displaySchema.enum.includes("summarized");
 
-    return { field, values: [...new Set(effortSchema.enum as string[])], summarizedThinking };
+    return { field, values, summarizedThinking };
   }
 
   return undefined;

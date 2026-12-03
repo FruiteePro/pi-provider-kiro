@@ -47,6 +47,21 @@ function effortSchema(
   };
 }
 
+/** Kiro's other closed-set form: the effort values spelled as a regex alternation. */
+function patternEffortSchema(field: "reasoning" | "output_config", pattern: string): Record<string, unknown> {
+  return {
+    type: "object",
+    properties: {
+      [field]: {
+        type: "object",
+        properties: { effort: { type: "string", pattern } },
+        additionalProperties: false,
+      },
+    },
+    additionalProperties: false,
+  };
+}
+
 const catalogFixture: KiroCatalogModel[] = [
   {
     modelId: "openai-gpt-5.6",
@@ -292,6 +307,35 @@ describe("Feature 2: Model Definitions", () => {
       expect(readFileSync(KIRO_MANAGEMENT_CACHE_PATH, "utf-8")).toBe(serialized);
     });
 
+    it("heals a cached model whose schema declared effort as a pattern", () => {
+      // Exactly what an older build cached for `amazon-ergo`: the schema is stored,
+      // but the enum-only reader marked it non-reasoning with no ladder.
+      const [cachedErgo] = mapKiroCatalogModels(
+        [
+          {
+            modelId: "amazon-ergo",
+            additionalModelRequestFieldsSchema: patternEffortSchema("reasoning", "^(low|medium|high|xhigh|max)$"),
+          },
+        ],
+        TEST_REGION,
+      );
+      const staleErgo: KiroModel = { ...cachedErgo, reasoning: false };
+      delete staleErgo.thinkingLevelMap;
+      delete staleErgo.thinking;
+      const serialized = JSON.stringify({
+        version: KIRO_MANAGEMENT_CACHE_VERSION,
+        source: KIRO_MANAGEMENT_CACHE_SOURCE,
+        regions: { [TEST_REGION]: { region: TEST_REGION, fetchedAt: Date.now(), models: [staleErgo] } },
+      });
+      writeFileSync(KIRO_MANAGEMENT_CACHE_PATH, serialized, "utf-8");
+
+      const [healed] = getCachedModels(TEST_REGION);
+      expect(healed?.reasoning).toBe(true);
+      expect(healed?.thinkingLevelMap).toEqual({ xhigh: "xhigh", max: "max" });
+      expect(healed?.thinking).toEqual({ mode: "effort", efforts: ["low", "medium", "high", "xhigh", "max"] });
+      expect(readFileSync(KIRO_MANAGEMENT_CACHE_PATH, "utf-8")).toBe(serialized);
+    });
+
     it("reads the version 2 legacy home cache when the primary cache is absent", () => {
       const legacyModels = mapKiroCatalogModels([{ modelId: "legacy-only" }], TEST_REGION);
       writeFileSync(
@@ -448,6 +492,51 @@ describe("Feature 2: Model Definitions", () => {
         efforts: ["low", "medium", "high", "xhigh", "max"],
         supportsDisplay: true,
       });
+    });
+
+    it("reads effort values from a regex alternation when the schema declares no enum", () => {
+      expect(deriveKiroEffort(patternEffortSchema("reasoning", "^(low|medium|high|xhigh|max)$"))).toEqual({
+        field: "reasoning",
+        values: ["low", "medium", "high", "xhigh", "max"],
+        summarizedThinking: false,
+      });
+    });
+
+    it("prefers a declared enum over a pattern", () => {
+      expect(
+        deriveKiroEffort({
+          type: "object",
+          properties: {
+            reasoning: {
+              type: "object",
+              properties: { effort: { type: "string", enum: ["low", "high"], pattern: "^(max)$" } },
+            },
+          },
+        })?.values,
+      ).toEqual(["low", "high"]);
+    });
+
+    it("leaves non-alternation patterns unknown instead of guessing", () => {
+      for (const pattern of ["^lo.*$", "^(low|high)+$", "(low|high\\d)", "^(low|high)$|^max$", "^(low|)$"]) {
+        expect(deriveKiroEffort(patternEffortSchema("reasoning", pattern)), pattern).toBeUndefined();
+      }
+    });
+
+    it("maps a pattern-declared catalog model to a reasoning ladder", () => {
+      const [ergo] = mapKiroCatalogModels(
+        [
+          {
+            modelId: "amazon-ergo",
+            displayName: "Amazon Ergo",
+            additionalModelRequestFieldsSchema: patternEffortSchema("reasoning", "^(low|medium|high|xhigh|max)$"),
+          },
+        ],
+        TEST_REGION,
+      );
+
+      expect(ergo.reasoning).toBe(true);
+      expect(ergo.thinkingLevelMap).toEqual({ xhigh: "xhigh", max: "max" });
+      expect(ergo.thinking).toEqual({ mode: "effort", efforts: ["low", "medium", "high", "xhigh", "max"] });
     });
 
     it("returns undefined when no supported effort enum is present", () => {

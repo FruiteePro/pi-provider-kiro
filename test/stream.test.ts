@@ -128,6 +128,21 @@ function effortSchema(field: "reasoning" | "output_config", values: string[]): R
   };
 }
 
+/** Same closed set spelled as a regex alternation, the form the Amazon models use. */
+function patternEffortSchema(field: "reasoning" | "output_config", pattern: string): Record<string, unknown> {
+  return {
+    type: "object",
+    properties: {
+      [field]: {
+        type: "object",
+        properties: { effort: { type: "string", pattern } },
+        additionalProperties: false,
+      },
+    },
+    additionalProperties: false,
+  };
+}
+
 async function collect(stream: ReturnType<typeof streamKiro>): Promise<AssistantMessageEvent[]> {
   const events: AssistantMessageEvent[] = [];
   for await (const e of stream) {
@@ -438,6 +453,20 @@ describe("Feature 9: Streaming Integration", () => {
       reasoning: "xhigh" as const,
       expected: { output_config: { effort: "max" }, thinking: { type: "adaptive" } },
       visibleThinking: true,
+    },
+    {
+      name: "sends effort for a pattern-declared Amazon model",
+      model: {
+        id: "amazon-ergo",
+        kiroModelId: "amazon-ergo",
+        name: "Amazon Ergo",
+        input: ["text"] as ("text" | "image")[],
+        thinkingLevelMap: { xhigh: "xhigh", max: "max" },
+        additionalModelRequestFieldsSchema: patternEffortSchema("reasoning", "^(low|medium|high|xhigh|max)$"),
+      },
+      reasoning: "xhigh" as const,
+      expected: { reasoning: { effort: "xhigh" } },
+      visibleThinking: false,
     },
   ])("sends structured effort: $name", async ({ model, reasoning, expected, visibleThinking }) => {
     const mockFetch = mockFetchOk('{"content":"Hi"}{"contextUsagePercentage":10}');
